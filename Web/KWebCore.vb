@@ -17,7 +17,7 @@ Public Class KWebCore
 
     Private Const APIPrefix As String = "/api"
 
-    Private Shared ReadOnly ContentRegex As New Text.RegularExpressions.Regex("^[A-Za-z\d]+(?:\?p=\d+)?$")
+    Private Shared ReadOnly ContentRegex As New Text.RegularExpressions.Regex("^((?:BV[1-9A-HJ-NP-Za-km-z]+)|(?:av[0-9]+))(?:\/?(?:\?(?:(?:p=\d+)|(?:t=[\d.]+)|(?:p=\d+&t=[\d.]+)|(?:t=[\d.]+&p=\d+)))?)?$")
 
     Private ReadOnly K As EasyK
 
