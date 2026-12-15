@@ -11,14 +11,12 @@
         End Sub
 
         Protected Overrides Sub Process(Args() As String)
-            With Settings.Settings
+            With K
                 If Args.Length < 2 Then
                     Console.WriteLine("公平模式: {0}", .FairnessMode.ToString().ToLower())
                 Else
                     Try
                         .FairnessMode = Boolean.Parse(Args(1))
-                        If .FairnessMode Then K.ReRankFair()
-
                         Console.WriteLine("公平模式已设置为: {0}", .FairnessMode.ToString().ToLower())
                     Catch
                         InvalidUsage()

@@ -16,7 +16,7 @@
                 Return
             End If
 
-            Dim Result = K.SendToTop(Args(1))
+            Dim Result = K.SendToTop("控制台", Args(1))
             If Result IsNot Nothing Then
                 Console.WriteLine("顶歌成功 - {0}", $"{Result.Title}(来自:{Result.Order})")
             Else

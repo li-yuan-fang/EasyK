@@ -12,16 +12,16 @@
 
         Protected Overrides Sub Process(Args() As String)
             If Args.Length < 2 Then
-                If K.Block() Then
-                    Console.WriteLine("操作成功")
+                If K.Block(vbNullString) Then
+                    Console.WriteLine("解锁成功")
                 Else
-                    Console.WriteLine("操作失败")
+                    Console.WriteLine("解锁失败")
                 End If
             Else
                 If K.Block(Args(1)) Then
-                    Console.WriteLine("操作成功")
+                    Console.WriteLine("锁定成功")
                 Else
-                    Console.WriteLine("操作失败 - 找不到指定的歌曲")
+                    Console.WriteLine("锁定失败 - 找不到指定的歌曲")
                 End If
             End If
         End Sub

@@ -78,12 +78,12 @@ Public Class KSettings
     Public Property AllowRemoteFairness As Boolean = False
 
     ''' <summary>
-    ''' 公平模式
+    ''' 当默认排序模式下加载点歌记录时按时间顺序排序
     ''' </summary>
-    ''' <remarks>保证每个人都有机会上麦</remarks>
+    ''' <remarks>可能会在恢复记录时导致先前手动调整的顺序被打乱</remarks>
     ''' <returns></returns>
-    <JsonProperty("fairness_mode")>
-    Public Property FairnessMode As Boolean = False
+    <JsonProperty("rank_by_time_on_standard")>
+    Public Property RankByTimeOnStandardQueueLoad As Boolean = False
 
     ''' <summary>
     ''' 安全退出时间(单位:s)

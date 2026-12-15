@@ -28,5 +28,5 @@ Imports System.Runtime.InteropServices
 '      修订号
 '
 
-<Assembly: AssemblyVersion("1.1.4.2")>
-<Assembly: AssemblyFileVersion("1.1.4.2")>
+<Assembly: AssemblyVersion("1.1.4.3")>
+<Assembly: AssemblyFileVersion("1.1.4.3")>

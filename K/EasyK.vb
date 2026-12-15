@@ -1,16 +1,16 @@
-﻿Imports System.Drawing
-Imports System.Threading
+﻿Imports System.Threading
 Imports Newtonsoft.Json
 Imports CefSharp
 Imports EasyK.DLNA.Player
 Imports Microsoft.AspNetCore.Http
+Imports EasyK.Queue
 
 Public Class EasyK
     Implements IDisposable
 
     Private Current As EasyKBookRecord = Nothing
 
-    Private ReadOnly Queue As New LinkedList(Of EasyKBookRecord)
+    Private ReadOnly QueueManager As QueueManager
 
     Private ReadOnly OutdatedQueue As New LinkedList(Of EasyKBookRecord)
 
@@ -19,8 +19,6 @@ Public Class EasyK
     Private ReadOnly _Player As EasyKPlayer
 
     Friend ReadOnly Settings As SettingContainer
-
-    Private Blocked As String = vbNullString
 
     Private PushLock As Integer = 0
 
@@ -76,6 +74,21 @@ Public Class EasyK
     End Property
 
     ''' <summary>
+    ''' 获取或设置公平模式
+    ''' </summary>
+    ''' <returns></returns>
+    Public Property FairnessMode As Boolean
+        Get
+            Return QueueManager.Mode = QueueProviders.Fairness
+        End Get
+        Set(value As Boolean)
+            Dim DestMode As QueueProviders = If(value, QueueProviders.Fairness, QueueProviders.Standard)
+
+            If QueueManager.Mode <> DestMode Then QueueManager.Mode = DestMode
+        End Set
+    End Property
+
+    ''' <summary>
     ''' 获取DLNA服务管理器
     ''' </summary>
     ''' <returns></returns>
@@ -109,6 +122,9 @@ Public Class EasyK
 
         '加载DLNA服务
         DLNAServer = New DLNAServerProvider(Me, Settings, AddressOf UpdateRecord, AddressOf DLNAAccessCheck)
+
+        '初始化队列管理器
+        QueueManager = New QueueManager(Me, Settings)
 
         '尝试恢复点歌记录
         Load()
@@ -150,10 +166,8 @@ Public Class EasyK
     ''' </summary>
     ''' <remarks>仅供控制台使用</remarks>
     Public Sub ForcePush()
-        If Current IsNot Nothing AndAlso Current.Id = Blocked Then Blocked = vbNullString
-
         Interlocked.Exchange(PushLock, 0)
-        Push(True)
+        Push(True, True)
     End Sub
 
     ''' <summary>
@@ -161,53 +175,54 @@ Public Class EasyK
     ''' </summary>
     ''' <param name="Manual">手动切歌</param>
     Public Sub Push(Manual As Boolean)
+        Push(Manual, False)
+    End Sub
+
+    ''' <summary>
+    ''' 推进播放进度/切歌
+    ''' </summary>
+    ''' <param name="Manual">手动切歌</param>
+    ''' <param name="Force">强制切歌</param>
+    Private Sub Push(Manual As Boolean, Force As Boolean)
         '原子操作 阻止短时多次切歌
         Dim value As Integer = Interlocked.Exchange(PushLock, 1)
         If value <> 0 Then Return
 
         '检查并处理顶歌锁定状态
-        If Current IsNot Nothing AndAlso Current.Id = Blocked Then
-            If Manual Then
-                '阻止切歌
-                Logger.Warn("已拦截非法切歌请求")
+        If Current IsNot Nothing AndAlso QueueManager.Blocking AndAlso Not Force AndAlso Manual Then
+            '阻止切歌
+            Logger.Warn("已拦截非法切歌请求")
 
-                Interlocked.Exchange(PushLock, 0)
-                Return
-            End If
-
-            '解锁
-            Blocked = vbNullString
+            Interlocked.Exchange(PushLock, 0)
+            Return
         End If
 
-        Dim Temp As EasyKBookRecord
+        '检查是否需要复位
+        If Not PlayerManager.IsRunning Then
+            Task.Run(Sub()
+                         RaiseEvent OnPlayerTerminated()
+                         Current = Nothing
+                         PlayerManager.Reset()
 
-        SyncLock Queue
-            If Not PlayerManager.IsRunning Then
-                Task.Run(Sub()
-                             RaiseEvent OnPlayerTerminated()
-                             Current = Nothing
-                             PlayerManager.Reset()
+                         Interlocked.Exchange(PushLock, 0)
+                     End Sub)
+            Return
+        End If
 
-                             Interlocked.Exchange(PushLock, 0)
-                         End Sub)
-                Return
-            End If
+        If Manual AndAlso Current IsNot Nothing Then Player.Alert("切歌", AlertIcon.Push)
 
-            If Manual AndAlso Current IsNot Nothing Then Player.Alert("切歌", AlertIcon.Push)
+        Dim Temp As EasyKBookRecord = QueueManager.Pop()
 
-            If Queue.Count = 0 Then
-                Task.Run(Sub()
-                             RaiseEvent OnPlayerTerminated()
-                             Current = Nothing
+        '检查是否有下一首
+        If Temp Is Nothing Then
+            Task.Run(Sub()
+                         RaiseEvent OnPlayerTerminated()
+                         Current = Nothing
 
-                             Interlocked.Exchange(PushLock, 0)
-                         End Sub)
-                Return
-            End If
-
-            Temp = Queue.First.Value
-            Queue.RemoveFirst()
-        End SyncLock
+                         Interlocked.Exchange(PushLock, 0)
+                     End Sub)
+            Return
+        End If
 
         SyncLock OutdatedQueue
             OutdatedQueue.AddFirst(Temp)
@@ -259,97 +274,21 @@ Public Class EasyK
     ''' <summary>
     ''' 顶歌
     ''' </summary>
+    ''' <param name="User">用户名</param>
     ''' <param name="Id">ID</param>
-    Public Function SendToTop(Id As String) As EasyKBookRecord
-        Return RankBook(Id, 0)
-    End Function
-
-    '检查顶歌权限
-    Private Function CheckRankPermission(Id As String, Rank As Integer) As Boolean
-        If String.IsNullOrEmpty(Blocked) Then Return True
-
-        If Blocked = Id Then Return Rank = 0
-
-        '要考虑正在播放的情况
-        If Current IsNot Nothing AndAlso Blocked = Current.Id Then Return True
-
-        Return Rank <> 0
+    Public Function SendToTop(User As String, Id As String) As EasyKBookRecord
+        Return RankBook(User, Id, 0)
     End Function
 
     ''' <summary>
     ''' 已点歌曲重排序
     ''' </summary>
+    ''' <param name="User">用户名</param>
     ''' <param name="Id">ID</param>
     ''' <param name="Rank">序号</param>
     ''' <returns></returns>
-    Public Function RankBook(Id As String, Rank As Integer) As EasyKBookRecord
-        If Not CheckRankPermission(Id, Rank) Then
-            Logger.Warn("已拦截非法顶歌请求")
-            Return Nothing
-        End If
-
-        SyncLock Queue
-            Dim Node As LinkedListNode(Of EasyKBookRecord) = Queue.First()
-            While Node IsNot Nothing
-                If Node.Value.Id.Equals(Id) Then
-                    '查找成功
-                    Queue.Remove(Node)
-
-                    If Rank <= 0 Then
-                        '直接置顶
-                        Queue.AddFirst(Node)
-                    Else
-                        '查找插入点
-                        Dim Head As LinkedListNode(Of EasyKBookRecord) = Queue.First()
-                        Dim i As Integer = 1
-                        While Head IsNot Nothing AndAlso i < Rank
-                            Head = Head.Next
-                            i += 1
-                        End While
-
-                        If Head Is Nothing Then
-                            Queue.AddLast(Node)
-                        Else
-                            Queue.AddAfter(Head, Node)
-                        End If
-
-                        Return Node.Value
-                    End If
-
-                    Return Node.Value
-                End If
-
-                Node = Node.Next
-            End While
-        End SyncLock
-
-        Return Nothing
-    End Function
-
-    ''' <summary>
-    ''' 锁定顶歌
-    ''' </summary>
-    ''' <returns></returns>
-    Public Function Block() As Boolean
-        If Not String.IsNullOrEmpty(Blocked) Then
-            Logger.Info("锁定顶歌已解除(ID: {0})", Blocked)
-
-            Blocked = vbNullString
-            Return True
-        End If
-
-        Dim Id As String = vbNullString
-        SyncLock Queue
-            If Queue.Count > 0 Then Id = Queue.First.Value.Id
-        End SyncLock
-
-        If String.IsNullOrEmpty(Id) Then
-            If Current Is Nothing Then Return False
-
-            Return Block(Current.Id)
-        End If
-
-        Return Block(Id)
+    Public Function RankBook(User As String, Id As String, Rank As Integer) As EasyKBookRecord
+        Return QueueManager.Rerank(User, Id, Rank)
     End Function
 
     ''' <summary>
@@ -358,13 +297,7 @@ Public Class EasyK
     ''' <param name="Id">ID</param>
     ''' <returns></returns>
     Public Function Block(Id As String) As Boolean
-        Blocked = Id
-        If RankBook(Id, 0) IsNot Nothing Then Return True
-        If Current IsNot Nothing AndAlso Current.Id = Id Then Return True
-
-        '撤销锁定
-        Blocked = vbNullString
-        Return False
+        Return QueueManager.Block(Id)
     End Function
 
     ''' <summary>
@@ -372,9 +305,7 @@ Public Class EasyK
     ''' </summary>
     ''' <returns></returns>
     Public Function GetBookList() As List(Of EasyKBookRecord)
-        SyncLock Queue
-            Return Queue.ToList()
-        End SyncLock
+        Return QueueManager.GetQueue()
     End Function
 
     ''' <summary>
@@ -395,49 +326,12 @@ Public Class EasyK
     ''' <returns></returns>
     Public Function Book(Title As String, Order As String, Type As EasyKType, Content As String) As String
         Dim Record As New EasyKBookRecord(Title, Order, Type, Content)
-
-        SyncLock Queue
-            If Settings.Settings.FairnessMode Then
-                '公平插入点歌
-                BookFair(Record, Queue.First)
-            Else
-                '常规点歌
-                Queue.AddLast(Record)
-            End If
-        End SyncLock
+        QueueManager.Push(Record)
 
         If Current Is Nothing Then Push()
 
         Return Record.Id
     End Function
-
-    '公平移除
-    Private Sub RemoveFair(ToRemove As LinkedListNode(Of EasyKBookRecord))
-        Dim Order As String = ToRemove.Value.Order
-
-        Dim ValidCandidates As New List(Of LinkedListNode(Of EasyKBookRecord)) From {ToRemove}
-        Dim Node = ToRemove.Next()
-        While Node IsNot Nothing
-            With Node.Value
-                If .Order = Order Then
-                    '成功找到一个候选节点
-                    ValidCandidates.Add(Node)
-                End If
-            End With
-
-            Node = Node.Next()
-        End While
-
-        If ValidCandidates.Count > 1 Then
-            '移动节点内容
-            For i = 0 To ValidCandidates.Count - 2
-                ValidCandidates(i).Value = ValidCandidates(i + 1).Value
-            Next
-        End If
-
-        '删除末尾节点
-        Queue.Remove(ValidCandidates.Last())
-    End Sub
 
     ''' <summary>
     ''' 移除歌曲
@@ -445,28 +339,7 @@ Public Class EasyK
     ''' <param name="Id">ID</param>
     ''' <returns></returns>
     Public Function Remove(Id As String) As EasyKBookRecord
-        If Id = Blocked Then Return Nothing
-
-        SyncLock Queue
-            Dim node As LinkedListNode(Of EasyKBookRecord) = Queue.First()
-            While node IsNot Nothing
-                If node.Value.Id.Equals(Id) Then
-                    If Settings.Settings.FairnessMode Then
-                        '公平移除
-                        RemoveFair(node)
-                    Else
-                        '常规移除
-                        Queue.Remove(node)
-                    End If
-
-                    Return node.Value
-                End If
-
-                node = node.Next
-            End While
-        End SyncLock
-
-        Return Nothing
+        Return QueueManager.Remove(Id)
     End Function
 
     ''' <summary>
@@ -496,15 +369,12 @@ Public Class EasyK
             Next
         End SyncLock
 
-        SyncLock Queue
-            For Each Recorder As EasyKBookRecord In Queue
-                With Recorder
-                    If .Id = Id Then
-                        Return Book(.Title, Order, .Type, .Content)
-                    End If
-                End With
-            Next
-        End SyncLock
+        Dim Record = QueueManager.Query(Id)
+        If Record IsNot Nothing Then
+            With Record
+                Return Book(.Title, Order, .Type, .Content)
+            End With
+        End If
 
         Return vbNullString
     End Function
@@ -532,12 +402,10 @@ Public Class EasyK
     Public Function GetOccupiedFiles() As List(Of String)
         Dim Occupied As New List(Of String)
 
-        SyncLock Queue
-            For Each Record As EasyKBookRecord In Queue
-                Dim o = GetOccupied(Record)
-                If Not String.IsNullOrEmpty(o) Then Occupied.Add(o)
-            Next
-        End SyncLock
+        For Each Record As EasyKBookRecord In QueueManager.GetQueue()
+            Dim o = GetOccupied(Record)
+            If Not String.IsNullOrEmpty(o) Then Occupied.Add(o)
+        Next
 
         SyncLock OutdatedQueue
             For Each Record As EasyKBookRecord In OutdatedQueue
@@ -550,259 +418,31 @@ Public Class EasyK
     End Function
 
     ''' <summary>
-    ''' 已点列表随机排序
+    ''' 随机排序
     ''' </summary>
     Public Sub Random()
-        Random(Settings.Settings.BalancedBookRandom)
+        Random(vbNullString)
     End Sub
 
     ''' <summary>
-    ''' 已点列表随机排序
+    ''' 随机排序
     ''' </summary>
-    ''' <param name="Banlanced">是否采用平衡排序算法</param>
-    Public Sub Random(Banlanced As Boolean)
-        If Banlanced Then
-            RandomBalanced()
-        Else
-            If Settings.Settings.FairnessMode Then
-                Settings.Settings.FairnessMode = False
-                Logger.Warn("公平模式已自动关闭 - 非平衡随机排序被触发")
-            End If
-
-            RandomCommon()
-        End If
-    End Sub
-
-    '随机排序
-    Private Sub RandomCommon()
-        Dim Rnd As New Random()
-
-        SyncLock Queue
-            Dim Saved As New List(Of EasyKBookRecord)(Queue)
-            '使用 Fisher-Yates 洗牌算法进行随机排序
-            For i As Integer = Saved.Count - 1 To 1 Step -1
-                Dim j As Integer = Rnd.Next(i + 1)
-                ' 交换元素
-                Dim temp As EasyKBookRecord = Saved(i)
-                Saved(i) = Saved(j)
-                Saved(j) = temp
-            Next
-
-            Queue.Clear()
-            For Each s In Saved
-                Queue.AddLast(s)
-            Next
-        End SyncLock
-    End Sub
-
-    '平衡随机排序
-    Private Sub RandomBalanced()
-        Dim First As String = If(Current IsNot Nothing, Current.Order, vbNullString)
-        Dim Pool As New Dictionary(Of String, List(Of EasyKBookRecord))
-
-        SyncLock Queue
-            '创建剩余池
-            For Each Record As EasyKBookRecord In Queue
-                With Record
-                    If Pool.ContainsKey(.Order) Then
-                        Pool(.Order).Add(Record)
-                    Else
-                        Pool.Add(.Order, New List(Of EasyKBookRecord)({Record}))
-                    End If
-                End With
-            Next
-
-            Queue.Clear()
-            For Each Record As EasyKBookRecord In RandomBalanced(Pool, First)
-                Queue.AddLast(Record)
-            Next
-        End SyncLock
-    End Sub
-
-    '平衡随机排序
-    Private Function RandomBalanced(Pool As Dictionary(Of String, List(Of EasyKBookRecord)),
-                                    AvoidFirst As String) As List(Of EasyKBookRecord)
-        Dim Rnd As New Random()
-        Dim Members As New List(Of String)(Pool.Keys)
-        Dim Result As New List(Of EasyKBookRecord)
-
-        '查找第一个元素
-        If Not String.IsNullOrEmpty(AvoidFirst) AndAlso Members.Contains(AvoidFirst) Then
-            Members.Remove(AvoidFirst)
-
-            Dim Record As EasyKBookRecord = RandomBanlancedPick(Rnd, Pool, Members)
-            If Record IsNot Nothing Then Result.Add(Record)
-
-            Members.Add(AvoidFirst)
-        End If
-
-        '常规遍历
-        While Members.Count > 0
-            Dim Record As EasyKBookRecord = RandomBanlancedPick(Rnd, Pool, Members)
-            If Record IsNot Nothing Then Result.Add(Record)
-        End While
-
-        '深度搜索
-        With Result
-            If .Count > 0 Then
-                .AddRange(RandomBalanced(Pool, .Last().Order))
-            End If
-        End With
-
-        Return Result
-    End Function
-
-    '随机提取一条记录
-    Private Function RandomBanlancedPick(Rnd As Random,
-                                         Pool As Dictionary(Of String, List(Of EasyKBookRecord)),
-                                         Members As List(Of String)) As EasyKBookRecord
-        '随机选出点歌人
-        If Members.Count <= 0 Then Return Nothing
-
-        Dim MemberIndex As Integer = Rnd.Next(Members.Count)
-        Dim Member As String = Members(MemberIndex)
-        Members.RemoveAt(MemberIndex)
-
-        '随机选歌
-        If Not Pool.ContainsKey(Member) Then Return Nothing
-
-        Dim Count As Integer = Pool(Member).Count
-        If Count <= 0 Then Return Nothing
-
-        '检查是否需要随机选取指定成员的歌曲
-        Dim RecordIndex As Integer = Rnd.Next(Count)
-
-        Dim Record As EasyKBookRecord = Pool(Member)(RecordIndex)
-        Pool(Member).RemoveAt(RecordIndex)
-
-        Return Record
-    End Function
-
-    '检测顺序是否公平
-    Private Shared Function IsRankFair([Next] As LinkedListNode(Of EasyKBookRecord)) As Boolean
-        If [Next] Is Nothing Then Return True
-
-        Dim Counter As Integer = 0
-        Dim Members As New HashSet(Of String)
-        While [Next] IsNot Nothing
-            Dim Order = [Next].Value.Order
-
-            If Members.Contains(Order) Then
-                '出现重复 可能完成了一轮
-                If Members.Count = Counter Then
-                    '当前轮公平 继续下一轮
-                    Return IsRankFair([Next])
-                Else
-                    '当前轮不公平
-                    Return False
-                End If
-            Else
-                '未出现重复
-                Members.Add(Order)
-            End If
-
-            Counter += 1
-            [Next] = [Next].Next
-        End While
-
-        Return Members.Count = Counter
-    End Function
-
-    ''' <summary>
-    ''' 公平重排序
-    ''' </summary>
-    Public Sub ReRankFair()
-        SyncLock Queue
-            '创建剩余池和点歌顺序
-            Dim Pool As New Dictionary(Of String, Queue(Of EasyKBookRecord))
-            Dim Members As New List(Of String)
-            For Each Record As EasyKBookRecord In Queue
-                With Record
-                    If Not Members.Contains(.Order) Then Members.Add(.Order)
-                    If Pool.ContainsKey(.Order) Then
-                        Pool(.Order).Enqueue(Record)
-                    Else
-                        Pool.Add(.Order, New Queue(Of EasyKBookRecord)({Record}))
-                    End If
-                End With
-            Next
-
-            If Current IsNot Nothing Then
-                Dim Order As String = Current.Order
-                With Members
-                    If .Remove(Order) Then .Add(Order)
-                End With
-            End If
-
-            '运行完全重排序
-            Dim Total As Integer = Queue.Count
-            Queue.Clear()
-            While Total > 0
-                For Each m In Members
-                    If Not Pool.ContainsKey(m) Then Continue For
-
-                    Dim r As Queue(Of EasyKBookRecord) = Pool(m)
-                    If r.Count = 0 Then Continue For
-
-                    Queue.AddLast(r.Dequeue())
-                    Total -= 1
-                Next
-            End While
-        End SyncLock
-    End Sub
-
-    '公平点歌(增量算法)
-    Private Sub BookFair(Record As EasyKBookRecord, Node As LinkedListNode(Of EasyKBookRecord))
-        Dim Members As New HashSet(Of String)
-        While Node IsNot Nothing
-            Dim Order = Node.Value.Order
-
-            If Members.Contains(Order) Then
-                '出现重复 可能完成了一轮
-                If Members.Contains(Record.Order) Then
-                    '本轮已插入 继续查找
-                    BookFair(Record, Node)
-                Else
-                    '本轮未插入 则插入本轮最后一位
-                    Queue.AddBefore(Node, Record)
-                End If
-
-                Return
-            Else
-                '未出现重复
-                Members.Add(Order)
-            End If
-
-            Node = Node.Next
-        End While
-
-        '查找结束但是未找到插入点 直接放到最后
-        Queue.AddLast(Record)
+    ''' <param name="User">用户</param>
+    Public Sub Random(User As String)
+        QueueManager.Random(User)
     End Sub
 
     ''' <summary>
     ''' 刷新记录
     ''' </summary>
-    ''' <param name="Id"></param>
+    ''' <param name="Id">ID</param>
     ''' <param name="Content"></param>
     Private Sub UpdateRecord(Id As String, Content As String)
+        'DLNA记录更新主要是在缓存完成之后
+        '对于未播放过的记录 无需进行更新
+
         SyncLock OutdatedQueue
             Dim Node As LinkedListNode(Of EasyKBookRecord) = OutdatedQueue.First()
-            While Node IsNot Nothing
-                If Node.Value.Id.Equals(Id) Then
-                    '查找成功
-                    Node.Value = New EasyKBookRecord(Node.Value, Content)
-                    If Current IsNot Nothing AndAlso Current.Id = Id Then Current = Node.Value
-
-                    Return
-                End If
-
-                Node = Node.Next
-            End While
-        End SyncLock
-
-        SyncLock Queue
-            Dim Node As LinkedListNode(Of EasyKBookRecord) = Queue.First()
             While Node IsNot Nothing
                 If Node.Value.Id.Equals(Id) Then
                     '查找成功
@@ -825,11 +465,9 @@ Public Class EasyK
 
         With Saved
             With .Queue
-                SyncLock Queue
-                    For Each Record In Queue
-                        .Add(New SavedKRecords.Record(Record))
-                    Next
-                End SyncLock
+                For Each Record In QueueManager.GetQueue()
+                    .Add(New SavedKRecords.Record(Record))
+                Next
             End With
 
             With .Outdated
@@ -849,17 +487,8 @@ Public Class EasyK
         If String.IsNullOrEmpty(Settings.Settings.SavedList) Then Return
 
         Dim Saved As SavedKRecords = JsonUtils.SafeDeserializeObject(Of SavedKRecords)(Settings.Settings.SavedList)
-        SyncLock Queue
-            For Each Record In Saved.Queue
-                Dim r = Record.Recover()
-                If r Is Nothing Then
-                    Logger.Error("恢复点歌记录时出错 - {0}", Record.ToString())
-                    Continue For
-                End If
+        QueueManager.Load(Saved)
 
-                Queue.AddLast(r)
-            Next
-        End SyncLock
         SyncLock OutdatedQueue
             For Each Record In Saved.Outdated
                 Dim r = Record.Recover()

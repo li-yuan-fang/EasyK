@@ -13,19 +13,7 @@
         Protected Overrides Sub Process(Args() As String)
             Dim Start As Long = Now.Ticks
 
-            If Args.Length < 2 Then
-                K.Random()
-            Else
-                Select Case Args(1).ToLower()
-                    Case "balanced"
-                        K.Random(True)
-                    Case "common"
-                        K.Random(False)
-                    Case Else
-                        InvalidUsage()
-                        Return
-                End Select
-            End If
+            K.Random()
 
             Console.WriteLine("随机排序操作完成 - 用时 {0} ms", ((Now.Ticks - Start) / 10 ^ 4).ToString("0.0"))
         End Sub

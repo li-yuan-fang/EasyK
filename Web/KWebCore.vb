@@ -181,8 +181,6 @@ Public Class KWebCore
 
     <WebApi("/rank", HttpMethod.Post)>
     Private Function Rank(ctx As HttpContext) As Task
-        If Settings.Settings.FairnessMode Then Return WebStartup.RespondStatusOnly(ctx, StatusCodes.Status403Forbidden)
-
         Dim Request As String = WebStartup.GetRequestBody(ctx)
 
         Dim Req As RequestRank = JsonUtils.SafeDeserializeObject(Of RequestRank)(Request)
@@ -193,7 +191,7 @@ Public Class KWebCore
         UpdateUserName(User, ctx)
 
         With Req
-            Dim Result As EasyKBookRecord = K.RankBook(.Id, .Rank)
+            Dim Result As EasyKBookRecord = K.RankBook(User, .Id, .Rank)
             If Result IsNot Nothing Then
                 If .Rank <= 0 Then
                     Logger.Info("{0}> 对 {1} 执行顶歌", User, $"{Result.Title}(来自:{Result.Order})")
@@ -262,12 +260,12 @@ Public Class KWebCore
 
     <WebApi("/random", HttpMethod.Get)>
     Private Function Random(ctx As HttpContext) As Task
-        Dim Order As String = ctx.Request.Cookies.Item("name")
-        UpdateUserName(Order, ctx)
+        Dim User As String = ctx.Request.Cookies.Item("name")
+        UpdateUserName(User, ctx)
 
-        Logger.Info("{0} 执行了随机排序", Order)
+        K.Random(User)
+        Logger.Info("{0} 执行了随机排序", User)
 
-        K.Random()
         Return WebStartup.RespondStatusOnly(ctx, StatusCodes.Status204NoContent)
     End Function
 
@@ -345,8 +343,10 @@ Public Class KWebCore
             .Add("offset", K.DLNAProvider.LyricOffset)
             .Add("contrast", K.DLNAProvider.LyricContrast)
 
+            .Add("fairness", K.FairnessMode)
+            .Add("allow_remote_fairness", Settings.Settings.AllowRemoteFairness)
+
             If Settings.Settings.AllowRemoteQR Then .Add("qrcode", K.QRManager.IsQRCodeShown())
-            If Settings.Settings.AllowRemoteFairness Then .Add("fairness", Settings.Settings.FairnessMode)
         End With
 
         Return JsonConvert.SerializeObject(PanelResult)
@@ -419,10 +419,8 @@ Public Class KWebCore
                         With Settings.Settings
                             If .AllowRemoteFairness Then
                                 Try
-                                    .FairnessMode = Boolean.Parse(p.Value)
-
-                                    '如果开启公平模式 立刻重排序一次
-                                    If .FairnessMode Then K.ReRankFair()
+                                    Dim Fairness As Boolean = Boolean.Parse(p.Value)
+                                    K.FairnessMode = Fairness
                                 Catch
                                     Console.WriteLine("HTTP服务端收到错误的公平模式状态 - {0}", p.Value)
                                 End Try

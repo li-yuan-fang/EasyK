@@ -539,6 +539,11 @@
     <Compile Include="K\Player\EasyKPlayer.vb" />
     <Compile Include="K\Player\KPlayer.vb" />
     <Compile Include="K\Player\KPlayerManager.vb" />
+    <Compile Include="K\Queue\FairnessQueueProvider.vb" />
+    <Compile Include="K\Queue\QueueManager.vb" />
+    <Compile Include="K\Queue\QueueProvider.vb" />
+    <Compile Include="K\Queue\QueueProviders.vb" />
+    <Compile Include="K\Queue\StandardQueueProvider.vb" />
     <Compile Include="K\SavedKRecords.vb" />
     <Compile Include="K\View\FrmAlert.Designer.vb">
       <DependentUpon>FrmAlert.vb</DependentUpon>
