@@ -491,4 +491,19 @@ Public Class KWebCore
         Return WebStartup.RespondStatusOnly(ctx, StatusCodes.Status200OK)
     End Function
 
+    <WebApi("/bili", HttpMethod.Post)>
+    Private Function ParseBili(ctx As HttpContext) As Task
+        Dim Request As String = WebStartup.GetRequestBody(ctx)
+
+        Dim BiliShare As RequestBili = JsonUtils.SafeDeserializeObject(Of RequestBili)(Request)
+        If BiliShare Is Nothing OrElse String.IsNullOrEmpty(BiliShare.Shared) Then
+            Return WebStartup.RespondStatusOnly(ctx, StatusCodes.Status400BadRequest)
+        End If
+
+        Dim Parsed = BiliUtils.ParseShare(BiliShare.Shared)
+        If Parsed Is Nothing Then Return WebStartup.RespondStatusOnly(ctx, StatusCodes.Status406NotAcceptable)
+
+        Return WebStartup.RespondJson(ctx, JsonConvert.SerializeObject(Parsed))
+    End Function
+
 End Class

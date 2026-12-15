@@ -80,7 +80,7 @@ Public Class KSettings
     ''' <summary>
     ''' 当默认排序模式下加载点歌记录时按时间顺序排序
     ''' </summary>
-    ''' <remarks>可能会在恢复记录时导致先前手动调整的顺序被打乱</remarks>
+    ''' <remarks>在关闭公平模式后会恢复点歌的默认排序 但可能会导致先前手动调整的顺序被打乱</remarks>
     ''' <returns></returns>
     <JsonProperty("rank_by_time_on_standard")>
     Public Property RankByTimeOnStandardQueueLoad As Boolean = False

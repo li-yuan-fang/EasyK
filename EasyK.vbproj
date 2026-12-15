@@ -612,6 +612,7 @@
     <Compile Include="Settings\UploadSettings.vb" />
     <Compile Include="Utils\AsyncUtils.vb" />
     <Compile Include="Utils\AudioUtils.vb" />
+    <Compile Include="Utils\BiliUtils.vb" />
     <Compile Include="Utils\ColorUtils.vb" />
     <Compile Include="Utils\ConsoleUtils.vb" />
     <Compile Include="Utils\FormUtils.vb" />
@@ -623,6 +624,7 @@
     <Compile Include="Utils\TimeUtils.vb" />
     <Compile Include="Utils\XmlUtils.vb" />
     <Compile Include="Web\KWebCore.vb" />
+    <Compile Include="Web\Serializable\RequestBili.vb" />
     <Compile Include="Web\Serializable\RequestBook.vb" />
     <Compile Include="Web\Serializable\RequestDebug.vb" />
     <Compile Include="Web\Serializable\RequestSeek.vb" />
