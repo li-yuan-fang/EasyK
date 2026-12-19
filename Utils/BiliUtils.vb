@@ -1,6 +1,7 @@
 ﻿Imports System.Net.Http
 Imports System.Text.RegularExpressions
 Imports System.Web
+Imports LibVLCSharp.[Shared]
 Imports Newtonsoft.Json
 
 Public Class BiliUtils
@@ -73,6 +74,25 @@ Public Class BiliUtils
 
     End Class
 
+    <Serializable>
+    Private Class ViewResponse
+
+        <Serializable>
+        Public Class DataContainer
+
+            <JsonProperty("title")>
+            Public Property Title As String
+
+        End Class
+
+        <JsonProperty("code")>
+        Public Property Code As Integer
+
+        <JsonProperty("data")>
+        Public Property Data As DataContainer
+
+    End Class
+
     Private Const UserAgent As String = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
 
     Private Const TitleLeft As String = "【"
@@ -83,7 +103,11 @@ Public Class BiliUtils
 
     Private Shared ReadOnly StandardUrlRegex As New Regex("^https?:\/\/(?:[a-zA-Z0-9.]+)?bilibili.com\/video\/")
 
-    Private Shared ReadOnly BVRegex As New Regex("(?<=/video/)((?:BV[1-9A-HJ-NP-Za-km-z]+)|(?:av[0-9]+))(?=/?)")
+    Private Shared ReadOnly BVAVRegex As New Regex("(?<=/video/)((?:BV[1-9A-HJ-NP-Za-km-z]+)|(?:av[0-9]+))(?=/?)")
+
+    Private Shared ReadOnly BVRegex As New Regex("^BV[1-9A-HJ-NP-Za-km-z]+$")
+
+    Private Shared ReadOnly AVRegex As New Regex("(?<=^av)[0-9]+(?=$)")
 
     Private Shared Function ParseTitle([Shared] As String) As String
         With [Shared]
@@ -92,6 +116,39 @@ Public Class BiliUtils
             Dim i = .LastIndexOf(TitleRight)
             Return .Substring(1, i - 1)
         End With
+    End Function
+
+    Private Shared Function PullTitle(Id As String) As String
+        If String.IsNullOrEmpty(Id) Then Return vbNullString
+
+        Dim Param As String
+        If BVRegex.IsMatch(Id) Then
+            Param = $"bvid={Id}"
+        Else
+            Dim m = AVRegex.Match(Id)
+            If Not m.Success Then Return vbNullString
+
+            Param = $"aid={m.Value}"
+        End If
+
+        Using Client As New HttpClient() With {
+            .Timeout = TimeSpan.FromSeconds(15)
+        }
+            Client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent)
+
+            Dim Url As String = $"https://api.bilibili.com/x/web-interface/view?{Param}"
+            Using Resp As HttpResponseMessage = Client.GetAsync(Url).Result
+                If Not Resp.IsSuccessStatusCode Then Return vbNullString
+
+                Dim Content As String = Resp.Content.ReadAsStringAsync().Result
+                Dim Result As ViewResponse = JsonUtils.SafeDeserializeObject(Of ViewResponse)(Content)
+                If Result Is Nothing Then Return vbNullString
+
+                If Result.Code <> 0 Then Return vbNullString
+
+                Return Result.Data.Title
+            End Using
+        End Using
     End Function
 
     Private Shared Function ResolveShortUrl(shortUrl As String, Optional maxRedirects As Integer = 10) As String
@@ -168,6 +225,9 @@ Public Class BiliUtils
         Dim Parsed As BiliUrlParams = ParseStandardUrl(Url)
         If Parsed Is Nothing Then Return Nothing
 
+        '重新检查标题
+        If String.IsNullOrEmpty(Title) Then Title = PullTitle(Parsed.BV)
+
         Return New BiliVideoParams(Title, Parsed)
     End Function
 
@@ -180,7 +240,7 @@ Public Class BiliUtils
         Dim Uri As New Uri(Url)
 
         '解析BV号
-        Dim BVMatch As Match = BVRegex.Match(Uri.AbsolutePath)
+        Dim BVMatch As Match = BVAVRegex.Match(Uri.AbsolutePath)
         If Not BVMatch.Success Then Return Nothing
 
         '解析参数
