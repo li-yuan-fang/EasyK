@@ -17,7 +17,8 @@ Public Class KWebCore
 
     Private Const APIPrefix As String = "/api"
 
-    Private Shared ReadOnly ContentRegex As New Text.RegularExpressions.Regex("^((?:BV[1-9A-HJ-NP-Za-km-z]+)|(?:av[0-9]+))(?:\/?(?:\?(?:(?:p=\d+)|(?:t=[\d.]+)|(?:p=\d+&t=[\d.]+)|(?:t=[\d.]+&p=\d+)))?)?$")
+    '检测 B站点歌 和 上传视频 的Content
+    Private Shared ReadOnly ContentRegex As New Text.RegularExpressions.Regex("^(?:((?:BV[1-9A-HJ-NP-Za-km-z]+)|(?:av[0-9]+))(?:\/?(?:\?(?:(?:p=\d+)|(?:t=[\d.]+)|(?:p=\d+&t=[\d.]+)|(?:t=[\d.]+&p=\d+)))?)?)|(?:[a-z\d]+)$")
 
     Private ReadOnly K As EasyK
 
